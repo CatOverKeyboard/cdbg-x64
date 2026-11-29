@@ -1,10 +1,13 @@
+// Core loop: waiting for the traced process, stepping, continuing,
+// and the command interpreter.
+
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ptrace.h>
-#include <sys/user.h>
 #include <sys/wait.h>
 
 #include "debugger.h"
@@ -30,56 +33,146 @@ int dbg_wait(struct debugger *dbg) {
     if (WIFSTOPPED(status)) {
         int sig = WSTOPSIG(status);
         if (sig != SIGTRAP) {
-            struct user_regs_struct r;
-            ptrace(PTRACE_GETREGS, dbg->pid, NULL, &r);
+            // A real signal (e.g. SIGSEGV): report it and deliver it to the
+            // program when the user continues.
             printf("Program received signal %d (%s) at 0x%llx\n",
-                   sig, strsignal(sig), r.rip);
+                   sig, strsignal(sig), (unsigned long long)get_rip(dbg->pid));
+            dbg->pending_signal = sig;
         }
     }
     return 0;
 }
 
-void cmd_regs(struct debugger *dbg) {
-    struct user_regs_struct r;
-    if (ptrace(PTRACE_GETREGS, dbg->pid, NULL, &r) < 0) {
-        perror("ptrace(GETREGS)");
-        return;
-    }
-    printf("rax 0x%016llx  rbx 0x%016llx  rcx 0x%016llx\n", r.rax, r.rbx, r.rcx);
-    printf("rdx 0x%016llx  rsi 0x%016llx  rdi 0x%016llx\n", r.rdx, r.rsi, r.rdi);
-    printf("rbp 0x%016llx  rsp 0x%016llx  r8  0x%016llx\n", r.rbp, r.rsp, r.r8);
-    printf("r9  0x%016llx  r10 0x%016llx  r11 0x%016llx\n", r.r9, r.r10, r.r11);
-    printf("r12 0x%016llx  r13 0x%016llx  r14 0x%016llx\n", r.r12, r.r13, r.r14);
-    printf("r15 0x%016llx  rip 0x%016llx  eflags 0x%llx\n", r.r15, r.rip, r.eflags);
-}
-
 void cmd_step(struct debugger *dbg) {
-    if (ptrace(PTRACE_SINGLESTEP, dbg->pid, NULL, NULL) < 0) {
-        perror("ptrace(SINGLESTEP)");
-        return;
+    uint64_t rip = get_rip(dbg->pid);
+    if (bp_find(dbg, rip) >= 0) {
+        if (bp_step_over(dbg) != 0) {
+            return;
+        }
+    } else {
+        ptrace(PTRACE_SINGLESTEP, dbg->pid, NULL, (void *)(long)dbg->pending_signal);
+        dbg->pending_signal = 0;
+        if (dbg_wait(dbg) != 0) {
+            return;
+        }
     }
-    if (dbg_wait(dbg) == 0) {
-        struct user_regs_struct r;
-        ptrace(PTRACE_GETREGS, dbg->pid, NULL, &r);
-        printf("rip = 0x%llx\n", r.rip);
-    }
+    printf("rip = 0x%llx\n", (unsigned long long)get_rip(dbg->pid));
 }
 
 void cmd_continue(struct debugger *dbg) {
-    if (ptrace(PTRACE_CONT, dbg->pid, NULL, NULL) < 0) {
+    // If we are sitting on a breakpoint, first get past it.
+    if (bp_step_over(dbg) != 0) {
+        return;
+    }
+    if (ptrace(PTRACE_CONT, dbg->pid, NULL, (void *)(long)dbg->pending_signal) < 0) {
         perror("ptrace(CONT)");
         return;
     }
-    dbg_wait(dbg);
+    dbg->pending_signal = 0;
+    if (dbg_wait(dbg) != 0) {
+        return;
+    }
+    int i = bp_handle_hit(dbg);
+    if (i >= 0) {
+        printf("Breakpoint #%d at 0x%llx\n", i, (unsigned long long)dbg->bps[i].addr);
+    }
 }
 
 static void help(void) {
     puts("Commands:");
-    puts("  regs        show registers");
-    puts("  step | s    execute one instruction");
-    puts("  cont | c    continue until the program stops or exits");
-    puts("  help        show this list");
-    puts("  quit | q    kill the program and exit");
+    puts("  regs                  show registers");
+    puts("  set <reg> <value>     change a register, e.g. set rax 5");
+    puts("  step | s              execute one instruction");
+    puts("  cont | c              continue until a breakpoint or exit");
+    puts("  break | b <addr>      set a breakpoint, e.g. b 0x401011");
+    puts("  delete | d <n>        delete breakpoint #n");
+    puts("  breaks                list breakpoints");
+    puts("  x <addr> [n]          show n bytes of memory (default 16)");
+    puts("  write <addr> <byte>.. write bytes, e.g. write 0x402000 0x48 0x69");
+    puts("  help                  show this list");
+    puts("  quit | q              kill the program and exit");
+}
+
+// Parse a number in hex (0x...) or decimal. Returns 0 on success.
+static int parse_u64(const char *s, uint64_t *out) {
+    if (s == NULL) {
+        return -1;
+    }
+    char *end;
+    errno = 0;
+    unsigned long long v = strtoull(s, &end, 0);
+    if (errno != 0 || *end != '\0' || end == s) {
+        return -1;
+    }
+    *out = v;
+    return 0;
+}
+
+static void run_command(struct debugger *dbg, char *line) {
+    char *cmd = strtok(line, " \t");
+    if (cmd == NULL) {
+        return;
+    }
+    char *a1 = strtok(NULL, " \t");
+    char *a2 = strtok(NULL, " \t");
+    uint64_t addr, value;
+
+    if (!strcmp(cmd, "regs")) {
+        cmd_regs(dbg);
+    } else if (!strcmp(cmd, "set")) {
+        if (a1 == NULL || parse_u64(a2, &value) != 0) {
+            puts("usage: set <reg> <value>");
+        } else if (reg_set(dbg->pid, a1, value) != 0) {
+            printf("Unknown register '%s'\n", a1);
+        }
+    } else if (!strcmp(cmd, "step") || !strcmp(cmd, "s")) {
+        cmd_step(dbg);
+    } else if (!strcmp(cmd, "cont") || !strcmp(cmd, "c")) {
+        cmd_continue(dbg);
+    } else if (!strcmp(cmd, "break") || !strcmp(cmd, "b")) {
+        if (parse_u64(a1, &addr) != 0) {
+            puts("usage: break <addr>");
+        } else {
+            int i = bp_add(dbg, addr);
+            if (i >= 0) {
+                printf("Breakpoint #%d at 0x%llx\n", i, (unsigned long long)addr);
+            }
+        }
+    } else if (!strcmp(cmd, "delete") || !strcmp(cmd, "d")) {
+        if (parse_u64(a1, &value) != 0 || bp_remove(dbg, (int)value) != 0) {
+            puts("usage: delete <n>  (see 'breaks')");
+        }
+    } else if (!strcmp(cmd, "breaks")) {
+        bp_list(dbg);
+    } else if (!strcmp(cmd, "x")) {
+        uint64_t n = 16;
+        if (parse_u64(a1, &addr) != 0 || (a2 && parse_u64(a2, &n) != 0)) {
+            puts("usage: x <addr> [n]");
+        } else {
+            cmd_examine(dbg, addr, (size_t)n);
+        }
+    } else if (!strcmp(cmd, "write")) {
+        uint8_t bytes[64];
+        size_t count = 0;
+        char *arg = a2;
+        while (arg != NULL && count < sizeof bytes) {
+            if (parse_u64(arg, &value) != 0 || value > 0xff) {
+                count = 0;
+                break;
+            }
+            bytes[count++] = (uint8_t)value;
+            arg = strtok(NULL, " \t");
+        }
+        if (parse_u64(a1, &addr) != 0 || count == 0) {
+            puts("usage: write <addr> <byte> [byte...]   (bytes as 0x48 or 72)");
+        } else if (mem_write(dbg->pid, addr, bytes, count) != 0) {
+            printf("Cannot write memory at 0x%llx\n", (unsigned long long)addr);
+        }
+    } else if (!strcmp(cmd, "help")) {
+        help();
+    } else {
+        printf("Unknown command '%s'. Type 'help'.\n", cmd);
+    }
 }
 
 void dbg_repl(struct debugger *dbg) {
@@ -91,22 +184,13 @@ void dbg_repl(struct debugger *dbg) {
             break;
         }
         line[strcspn(line, "\n")] = '\0';
-
-        if (strcmp(line, "regs") == 0) {
-            cmd_regs(dbg);
-        } else if (strcmp(line, "step") == 0 || strcmp(line, "s") == 0) {
-            cmd_step(dbg);
-        } else if (strcmp(line, "cont") == 0 || strcmp(line, "c") == 0) {
-            cmd_continue(dbg);
-        } else if (strcmp(line, "help") == 0) {
-            help();
-        } else if (strcmp(line, "quit") == 0 || strcmp(line, "q") == 0) {
+        if (!strcmp(line, "quit") || !strcmp(line, "q")) {
             break;
-        } else if (line[0] != '\0') {
-            printf("Unknown command '%s'. Type 'help'.\n", line);
         }
+        run_command(dbg, line);
     }
     if (dbg->running) {
-        ptrace(PTRACE_KILL, dbg->pid, NULL, NULL);
+        kill(dbg->pid, SIGKILL);
+        waitpid(dbg->pid, NULL, 0);
     }
 }

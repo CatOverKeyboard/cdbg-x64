@@ -1,5 +1,4 @@
-// Core loop: waiting for the traced process, stepping, continuing,
-// and the command interpreter.
+// Waiting for the program, stepping, continuing and the command loop.
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -56,7 +55,7 @@ void cmd_step(struct debugger *dbg) {
             return;
         }
     }
-    printf("rip = 0x%llx\n", (unsigned long long)get_rip(dbg->pid));
+    cmd_disassemble(dbg, get_rip(dbg->pid), 1);
 }
 
 void cmd_continue(struct debugger *dbg) {
@@ -76,6 +75,7 @@ void cmd_continue(struct debugger *dbg) {
     if (i >= 0) {
         printf("Breakpoint #%d at 0x%llx\n", i, (unsigned long long)dbg->bps[i].addr);
     }
+    cmd_disassemble(dbg, get_rip(dbg->pid), 1);
 }
 
 static void help(void) {
@@ -88,6 +88,7 @@ static void help(void) {
     puts("  delete | d <n>        delete breakpoint #n");
     puts("  breaks                list breakpoints");
     puts("  x <addr> [n]          show n bytes of memory (default 16)");
+    puts("  dis [addr] [n]        disassemble n instructions (default: 8 from rip)");
     puts("  write <addr> <byte>.. write bytes, e.g. write 0x402000 0x48 0x69");
     puts("  help                  show this list");
     puts("  quit | q              kill the program and exit");
@@ -135,7 +136,7 @@ static void run_command(struct debugger *dbg, char *line) {
         } else {
             int i = bp_add(dbg, addr);
             if (i >= 0) {
-                printf("Breakpoint #%d at 0x%llx\n", i, (unsigned long long)addr);
+                printf("Breakpoint #%d set at 0x%llx\n", i, (unsigned long long)addr);
             }
         }
     } else if (!strcmp(cmd, "delete") || !strcmp(cmd, "d")) {
@@ -150,6 +151,14 @@ static void run_command(struct debugger *dbg, char *line) {
             puts("usage: x <addr> [n]");
         } else {
             cmd_examine(dbg, addr, (size_t)n);
+        }
+    } else if (!strcmp(cmd, "dis")) {
+        uint64_t n = 8;
+        addr = get_rip(dbg->pid);
+        if ((a1 && parse_u64(a1, &addr) != 0) || (a2 && parse_u64(a2, &n) != 0)) {
+            puts("usage: dis [addr] [n]");
+        } else {
+            cmd_disassemble(dbg, addr, (int)n);
         }
     } else if (!strcmp(cmd, "write")) {
         uint8_t bytes[64];

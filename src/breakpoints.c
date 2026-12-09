@@ -1,10 +1,4 @@
-// Software breakpoints.
-//
-// A breakpoint replaces the first byte of an instruction with 0xCC (int3).
-// When the CPU executes int3 the process gets SIGTRAP and stops, with rip
-// pointing one byte AFTER the breakpoint. To continue, we put the original
-// byte back, move rip back by one, execute that single instruction, and
-// write 0xCC again so the breakpoint stays active.
+// Breakpoints: the first byte of an instruction is replaced with int3 (0xCC).
 
 #define _GNU_SOURCE
 #include <stdio.h>

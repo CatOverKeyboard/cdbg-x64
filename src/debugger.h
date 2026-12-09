@@ -39,10 +39,12 @@ int  bp_handle_hit(struct debugger *dbg);
 // and put int3 back. Returns 0 on success, -1 if the process exited.
 int  bp_step_over(struct debugger *dbg);
 
-// ---- memory and registers (memory.c, registers.c) ----
+// ---- memory, disassembly and registers (memory.c, registers.c) ----
 int  mem_read(pid_t pid, uint64_t addr, uint8_t *buf, size_t len);
 int  mem_write(pid_t pid, uint64_t addr, const uint8_t *buf, size_t len);
+int  mem_read_clean(struct debugger *dbg, uint64_t addr, uint8_t *buf, size_t len);
 void cmd_examine(struct debugger *dbg, uint64_t addr, size_t len);
+void cmd_disassemble(struct debugger *dbg, uint64_t addr, int count);
 void cmd_regs(struct debugger *dbg);
 int  reg_get(pid_t pid, const char *name, uint64_t *value);
 int  reg_set(pid_t pid, const char *name, uint64_t value);

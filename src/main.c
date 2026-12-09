@@ -1,6 +1,4 @@
-// dbg — a small ptrace-based debugger for x86-64 Linux programs.
-// Milestone 1: start a program under ptrace, stop at its first instruction,
-// show registers, single-step, continue.
+// dbg: a ptrace-based debugger for x86-64 Linux programs.
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -51,6 +49,7 @@ int main(int argc, char **argv) {
     }
     printf("Started '%s' (pid %d), stopped at entry. Type 'help' for commands.\n",
            argv[1], pid);
+    cmd_disassemble(&dbg, get_rip(pid), 1);
 
     dbg_repl(&dbg);
     return 0;

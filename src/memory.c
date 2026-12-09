@@ -1,6 +1,4 @@
-// Reading and writing the traced process's memory.
-// ptrace can only read/write one 8-byte word at a time, so these
-// functions work word by word and handle unaligned start and end.
+// Reading and writing the program's memory (ptrace works 8 bytes at a time).
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -9,6 +7,7 @@
 #include <sys/ptrace.h>
 
 #include "debugger.h"
+#include "disasm.h"
 
 int mem_read(pid_t pid, uint64_t addr, uint8_t *buf, size_t len) {
     size_t done = 0;
@@ -53,16 +52,11 @@ int mem_write(pid_t pid, uint64_t addr, const uint8_t *buf, size_t len) {
     return 0;
 }
 
-// Print memory as a hex dump. Breakpoint bytes (0xCC) are shown as the
-// original bytes, so the user sees the real program code.
-void cmd_examine(struct debugger *dbg, uint64_t addr, size_t len) {
-    uint8_t buf[512];
-    if (len > sizeof buf) {
-        len = sizeof buf;
-    }
+// Like mem_read, but breakpoint bytes (0xCC) are replaced by the original
+// bytes, so the user sees the real program code.
+int mem_read_clean(struct debugger *dbg, uint64_t addr, uint8_t *buf, size_t len) {
     if (mem_read(dbg->pid, addr, buf, len) < 0) {
-        printf("Cannot read memory at 0x%llx\n", (unsigned long long)addr);
-        return;
+        return -1;
     }
     for (size_t i = 0; i < len; i++) {
         int bp = bp_find(dbg, addr + i);
@@ -70,11 +64,53 @@ void cmd_examine(struct debugger *dbg, uint64_t addr, size_t len) {
             buf[i] = dbg->bps[bp].saved;
         }
     }
+    return 0;
+}
+
+// Print memory as a hex dump.
+void cmd_examine(struct debugger *dbg, uint64_t addr, size_t len) {
+    uint8_t buf[512];
+    if (len > sizeof buf) {
+        len = sizeof buf;
+    }
+    if (mem_read_clean(dbg, addr, buf, len) < 0) {
+        printf("Cannot read memory at 0x%llx\n", (unsigned long long)addr);
+        return;
+    }
     for (size_t i = 0; i < len; i += 16) {
         printf("0x%016llx: ", (unsigned long long)(addr + i));
         for (size_t j = i; j < i + 16 && j < len; j++) {
             printf("%02x ", buf[j]);
         }
         printf("\n");
+    }
+}
+
+// Disassemble `count` instructions starting at `addr`. The instruction at
+// rip is marked with "=>".
+void cmd_disassemble(struct debugger *dbg, uint64_t addr, int count) {
+    uint64_t rip = get_rip(dbg->pid);
+    for (int i = 0; i < count; i++) {
+        uint8_t code[16];
+        // Read up to 15 bytes (the longest x86 instruction); near the end of
+        // a mapped region fewer bytes may be readable.
+        size_t avail = 15;
+        while (avail > 0 && mem_read_clean(dbg, addr, code, avail) < 0) {
+            avail--;
+        }
+        if (avail == 0) {
+            printf("Cannot read memory at 0x%llx\n", (unsigned long long)addr);
+            return;
+        }
+        char text[200];
+        size_t n = disasm_one(code, avail, addr, text, sizeof text);
+
+        char hex[40] = "";
+        for (size_t j = 0; j < n && j < 10; j++) {
+            snprintf(hex + 3 * j, sizeof hex - 3 * j, "%02x ", code[j]);
+        }
+        printf("%s 0x%llx:  %-30s %s\n", addr == rip ? "=>" : "  ",
+               (unsigned long long)addr, hex, text);
+        addr += n;
     }
 }

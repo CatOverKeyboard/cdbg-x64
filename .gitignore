@@ -1,3 +1,6 @@
 dbg
 *.o
 tests/hello
+tests/counter
+tests/sample
+tests/test_disasm

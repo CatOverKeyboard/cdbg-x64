@@ -1,5 +1,4 @@
-; Minimal test program: prints a line and exits with code 42.
-; Build: nasm -f elf64 hello.asm -o hello.o && ld hello.o -o hello
+; Prints a line and exits with code 42.
         global _start
         section .data
 msg:    db "hello from the test program", 10

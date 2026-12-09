@@ -1,5 +1,4 @@
-; Test program for breakpoints and memory: adds 1 to a counter in memory
-; five times, then exits with the counter's value as the exit code.
+; Adds 1 to a counter five times, exits with the counter as exit code.
         global _start
         section .data
 counter: dq 0

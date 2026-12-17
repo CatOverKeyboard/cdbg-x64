@@ -1,5 +1,3 @@
-// Waiting for the program, stepping, continuing and the command loop.
-
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -32,8 +30,6 @@ int dbg_wait(struct debugger *dbg) {
     if (WIFSTOPPED(status)) {
         int sig = WSTOPSIG(status);
         if (sig != SIGTRAP) {
-            // A real signal (e.g. SIGSEGV): report it and deliver it to the
-            // program when the user continues.
             printf("Program received signal %d (%s) at 0x%llx\n",
                    sig, strsignal(sig), (unsigned long long)get_rip(dbg->pid));
             dbg->pending_signal = sig;
@@ -59,7 +55,6 @@ void cmd_step(struct debugger *dbg) {
 }
 
 void cmd_continue(struct debugger *dbg) {
-    // If we are sitting on a breakpoint, first get past it.
     if (bp_step_over(dbg) != 0) {
         return;
     }
@@ -84,17 +79,17 @@ static void help(void) {
     puts("  set <reg> <value>     change a register, e.g. set rax 5");
     puts("  step | s              execute one instruction");
     puts("  cont | c              continue until a breakpoint or exit");
-    puts("  break | b <addr>      set a breakpoint, e.g. b 0x401011");
+    puts("  break | b <addr|name> set a breakpoint, e.g. b 0x401011 or b main");
     puts("  delete | d <n>        delete breakpoint #n");
     puts("  breaks                list breakpoints");
+    puts("  funcs                 list functions of the program");
     puts("  x <addr> [n]          show n bytes of memory (default 16)");
-    puts("  dis [addr] [n]        disassemble n instructions (default: 8 from rip)");
+    puts("  dis [addr|name] [n]   disassemble n instructions (default: 8 from rip)");
     puts("  write <addr> <byte>.. write bytes, e.g. write 0x402000 0x48 0x69");
     puts("  help                  show this list");
     puts("  quit | q              kill the program and exit");
 }
 
-// Parse a number in hex (0x...) or decimal. Returns 0 on success.
 static int parse_u64(const char *s, uint64_t *out) {
     if (s == NULL) {
         return -1;
@@ -131,8 +126,13 @@ static void run_command(struct debugger *dbg, char *line) {
     } else if (!strcmp(cmd, "cont") || !strcmp(cmd, "c")) {
         cmd_continue(dbg);
     } else if (!strcmp(cmd, "break") || !strcmp(cmd, "b")) {
-        if (parse_u64(a1, &addr) != 0) {
-            puts("usage: break <addr>");
+        const struct symbol *sym = NULL;
+        if (a1 && parse_u64(a1, &addr) != 0 && (sym = sym_by_name(&dbg->symbols, a1))) {
+            addr = sym->addr;
+        }
+        if (a1 == NULL || (!sym && parse_u64(a1, &addr) != 0)) {
+            puts(a1 ? "No such address or function. See 'funcs'."
+                    : "usage: break <addr | function>");
         } else {
             int i = bp_add(dbg, addr);
             if (i >= 0) {
@@ -145,6 +145,8 @@ static void run_command(struct debugger *dbg, char *line) {
         }
     } else if (!strcmp(cmd, "breaks")) {
         bp_list(dbg);
+    } else if (!strcmp(cmd, "funcs")) {
+        sym_list(&dbg->symbols);
     } else if (!strcmp(cmd, "x")) {
         uint64_t n = 16;
         if (parse_u64(a1, &addr) != 0 || (a2 && parse_u64(a2, &n) != 0)) {
@@ -155,7 +157,11 @@ static void run_command(struct debugger *dbg, char *line) {
     } else if (!strcmp(cmd, "dis")) {
         uint64_t n = 8;
         addr = get_rip(dbg->pid);
-        if ((a1 && parse_u64(a1, &addr) != 0) || (a2 && parse_u64(a2, &n) != 0)) {
+        const struct symbol *sym = a1 ? sym_by_name(&dbg->symbols, a1) : NULL;
+        if (sym) {
+            addr = sym->addr;
+        }
+        if ((a1 && !sym && parse_u64(a1, &addr) != 0) || (a2 && parse_u64(a2, &n) != 0)) {
             puts("usage: dis [addr] [n]");
         } else {
             cmd_disassemble(dbg, addr, (int)n);

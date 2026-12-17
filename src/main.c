@@ -1,5 +1,3 @@
-// dbg: a ptrace-based debugger for x86-64 Linux programs.
-
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -31,9 +29,6 @@ int main(int argc, char **argv) {
     }
 
     if (pid == 0) {
-        // Child: ask to be traced, then replace ourselves with the target.
-        // After execv the kernel stops the child with SIGTRAP before the
-        // target's first instruction runs.
         if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) < 0) {
             perror("ptrace(TRACEME)");
             _exit(127);
@@ -47,10 +42,14 @@ int main(int argc, char **argv) {
     if (dbg_wait(&dbg) != 0) {
         return 1;
     }
+    if (sym_load(&dbg.symbols, argv[1], pid) != 0) {
+        printf("Warning: cannot read function names from '%s'\n", argv[1]);
+    }
     printf("Started '%s' (pid %d), stopped at entry. Type 'help' for commands.\n",
            argv[1], pid);
     cmd_disassemble(&dbg, get_rip(pid), 1);
 
     dbg_repl(&dbg);
+    sym_free(&dbg.symbols);
     return 0;
 }

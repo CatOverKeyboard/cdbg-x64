@@ -1,5 +1,3 @@
-// Reading and writing the program's memory (ptrace works 8 bytes at a time).
-
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>
@@ -12,7 +10,7 @@
 int mem_read(pid_t pid, uint64_t addr, uint8_t *buf, size_t len) {
     size_t done = 0;
     while (done < len) {
-        uint64_t word_addr = (addr + done) & ~7ULL;   // aligned word
+        uint64_t word_addr = (addr + done) & ~7ULL;
         size_t   offset    = (addr + done) - word_addr;
         errno = 0;
         long word = ptrace(PTRACE_PEEKDATA, pid, (void *)word_addr, NULL);
@@ -52,8 +50,6 @@ int mem_write(pid_t pid, uint64_t addr, const uint8_t *buf, size_t len) {
     return 0;
 }
 
-// Like mem_read, but breakpoint bytes (0xCC) are replaced by the original
-// bytes, so the user sees the real program code.
 int mem_read_clean(struct debugger *dbg, uint64_t addr, uint8_t *buf, size_t len) {
     if (mem_read(dbg->pid, addr, buf, len) < 0) {
         return -1;
@@ -67,7 +63,6 @@ int mem_read_clean(struct debugger *dbg, uint64_t addr, uint8_t *buf, size_t len
     return 0;
 }
 
-// Print memory as a hex dump.
 void cmd_examine(struct debugger *dbg, uint64_t addr, size_t len) {
     uint8_t buf[512];
     if (len > sizeof buf) {
@@ -86,14 +81,10 @@ void cmd_examine(struct debugger *dbg, uint64_t addr, size_t len) {
     }
 }
 
-// Disassemble `count` instructions starting at `addr`. The instruction at
-// rip is marked with "=>".
 void cmd_disassemble(struct debugger *dbg, uint64_t addr, int count) {
     uint64_t rip = get_rip(dbg->pid);
     for (int i = 0; i < count; i++) {
         uint8_t code[16];
-        // Read up to 15 bytes (the longest x86 instruction); near the end of
-        // a mapped region fewer bytes may be readable.
         size_t avail = 15;
         while (avail > 0 && mem_read_clean(dbg, addr, code, avail) < 0) {
             avail--;
@@ -109,8 +100,23 @@ void cmd_disassemble(struct debugger *dbg, uint64_t addr, int count) {
         for (size_t j = 0; j < n && j < 10; j++) {
             snprintf(hex + 3 * j, sizeof hex - 3 * j, "%02x ", code[j]);
         }
-        printf("%s 0x%llx:  %-30s %s\n", addr == rip ? "=>" : "  ",
-               (unsigned long long)addr, hex, text);
+        char where[96], label[110] = "", target[110] = "";
+        sym_format(&dbg->symbols, addr, where, sizeof where);
+        if (where[0]) {
+            snprintf(label, sizeof label, " <%s>", where);
+        }
+        unsigned long long t;
+        if ((text[0] == 'j' || !strncmp(text, "call", 4))
+            && sscanf(strchr(text, ' ') ? strchr(text, ' ') : "", " 0x%llx", &t) == 1) {
+            sym_format(&dbg->symbols, t, where, sizeof where);
+            if (where[0]) {
+                snprintf(target, sizeof target, " <%s>", where);
+            }
+        }
+        char place[140];
+        snprintf(place, sizeof place, "0x%llx%s:", (unsigned long long)addr, label);
+        printf("%s %-30s %-30s %s%s\n", addr == rip ? "=>" : "  ",
+               place, hex, text, target);
         addr += n;
     }
 }

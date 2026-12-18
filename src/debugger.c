@@ -73,9 +73,22 @@ void cmd_continue(struct debugger *dbg) {
     cmd_disassemble(dbg, get_rip(dbg->pid), 1);
 }
 
+void cmd_detach(struct debugger *dbg) {
+    for (int i = 0; i < MAX_BREAKPOINTS; i++) {
+        bp_remove(dbg, i);
+    }
+    if (ptrace(PTRACE_DETACH, dbg->pid, NULL, (void *)(long)dbg->pending_signal) < 0) {
+        perror("ptrace(DETACH)");
+        return;
+    }
+    printf("Detached from process %d\n", dbg->pid);
+    dbg->running = 0;
+}
+
 static void help(void) {
     puts("Commands:");
     puts("  regs                  show registers");
+    puts("  bt                    show the call stack");
     puts("  set <reg> <value>     change a register, e.g. set rax 5");
     puts("  step | s              execute one instruction");
     puts("  cont | c              continue until a breakpoint or exit");
@@ -87,7 +100,8 @@ static void help(void) {
     puts("  dis [addr|name] [n]   disassemble n instructions (default: 8 from rip)");
     puts("  write <addr> <byte>.. write bytes, e.g. write 0x402000 0x48 0x69");
     puts("  help                  show this list");
-    puts("  quit | q              kill the program and exit");
+    puts("  detach                let the program run on and exit");
+    puts("  quit | q              exit (kills the program, or detaches with -p)");
 }
 
 static int parse_u64(const char *s, uint64_t *out) {
@@ -115,6 +129,10 @@ static void run_command(struct debugger *dbg, char *line) {
 
     if (!strcmp(cmd, "regs")) {
         cmd_regs(dbg);
+    } else if (!strcmp(cmd, "bt")) {
+        cmd_backtrace(dbg);
+    } else if (!strcmp(cmd, "detach")) {
+        cmd_detach(dbg);
     } else if (!strcmp(cmd, "set")) {
         if (a1 == NULL || parse_u64(a2, &value) != 0) {
             puts("usage: set <reg> <value>");
@@ -204,7 +222,9 @@ void dbg_repl(struct debugger *dbg) {
         }
         run_command(dbg, line);
     }
-    if (dbg->running) {
+    if (dbg->running && dbg->attached) {
+        cmd_detach(dbg);
+    } else if (dbg->running) {
         kill(dbg->pid, SIGKILL);
         waitpid(dbg->pid, NULL, 0);
     }

@@ -28,6 +28,7 @@ struct debugger {
     pid_t pid;
     int running;
     int pending_signal;
+    int attached;
     struct breakpoint bps[MAX_BREAKPOINTS];
     struct symtab symbols;
 };
@@ -36,6 +37,9 @@ int  dbg_wait(struct debugger *dbg);
 void dbg_repl(struct debugger *dbg);
 void cmd_step(struct debugger *dbg);
 void cmd_continue(struct debugger *dbg);
+void cmd_detach(struct debugger *dbg);
+
+void cmd_backtrace(struct debugger *dbg);
 
 int  bp_add(struct debugger *dbg, uint64_t addr);
 int  bp_remove(struct debugger *dbg, int index);

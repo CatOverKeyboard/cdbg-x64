@@ -3,4 +3,5 @@ dbg
 tests/hello
 tests/counter
 tests/sample
+tests/loop
 tests/test_disasm

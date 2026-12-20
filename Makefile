@@ -22,8 +22,9 @@ tests/sample tests/loop: tests/%: tests/%.c
 tests/test_disasm: tests/test_disasm.c src/disasm.c src/disasm.h
 	$(CC) $(CFLAGS) tests/test_disasm.c src/disasm.c -o $@
 
-test: tests/test_disasm
+test: all tests/test_disasm
 	./tests/test_disasm
+	sh tests/run_tests.sh
 
 clean:
 	rm -f $(BIN) tests/*.o $(TESTS) tests/test_disasm
